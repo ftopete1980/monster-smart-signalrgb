@@ -1,27 +1,26 @@
 import udp from "@SignalRGB/udp";
 
 /* Monster Smart Lighting for SignalRGB.
- * Drives the lights' own live Chroma feed over the local network: no cloud, no account, no saved presets touched.
+ * Sends temporary colors straight to the light over the local network: no cloud, no account.
  * All numbers are little-endian.
- *   hello    to :64000   u16 1, u16 token, u16 port, char[16] serial (or "ALL_DEVICE")
- *   control  to :64000   u8 2, on, mode (0 live, 1 solid color), r, g, b, brightness, zone, char[16] serial, u8 temporary
- *   colors   to :port    u16 3, u16 token, 5 x (r, g, b)
- *   status   reply       u8 0, on, mode, r, g, b, brightness, zone, char[16] serial, u8 temporary */
-const ZONES = 5;
+ *   hello    to :64000   u16 1, u16 token, u16 port, char[16] serial (or "ALL_DEVICE" to find lights)
+ *   control  to :64000   u8 2, on, mode (1 solid color), r, g, b, brightness, zone, char[16] serial, u8 temporary
+ *   status   reply       u8 0, on, mode, r, g, b, brightness, zone, char[16] serial, u8 temporary
+ * The light also has a 5-color live feed (message 3), but it flashes once per packet instead of holding the color. */
 const PORT = 64000;
-const GROUP = "239.255.255.250";
 const EVERYONE = "255.255.255.255";
-const REASSERT_MS = 10000;	// picks the light back up after a power cut or after the phone app used it
+const MIN_GAP_MS = 50;		// at most 20 colors a second
+const REFRESH_MS = 2000;	// repeats an unchanged color, so the light recovers after a power cut or the phone app
 
 export function Name() { return "Monster Smart Lights"; }
-export function Version() { return "1.0.0"; }
+export function Version() { return "1.1.0"; }
 export function Type() { return "network"; }
 export function Publisher() { return "ftopete1980"; }
-export function Size() { return [ZONES, 1]; }
+export function Size() { return [1, 1]; }
 export function DefaultPosition() { return [75, 70]; }
 export function DefaultScale() { return 8.0; }
-export function LedNames() { return ["Zone 1", "Zone 2", "Zone 3", "Zone 4", "Zone 5"]; }
-export function LedPositions() { return [[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]]; }
+export function LedNames() { return ["Whole light"]; }
+export function LedPositions() { return [[0, 0]]; }
 export function ImageUrl() { return "https://assets.signalrgb.com/devices/default/misc/usb-drive-render.png"; }
 /* global
 controller:readonly
@@ -30,8 +29,6 @@ LightingMode:readonly
 forcedColor:readonly
 shutdownColor:readonly
 exitAction:readonly
-delivery:readonly
-reverseOrder:readonly
 */
 export function ControllableParameters() {
 	return [
@@ -39,8 +36,6 @@ export function ControllableParameters() {
 		{property:"forcedColor", group:"lighting", label:"Forced Color", min:"0", max:"360", type:"color", default:"#009bde"},
 		{property:"shutdownColor", group:"lighting", label:"Shutdown Color", min:"0", max:"360", type:"color", default:"#ff8c28"},
 		{property:"exitAction", group:"settings", label:"When SignalRGB closes", type:"combobox", values:["Shutdown color", "Turn off"], default:"Shutdown color"},
-		{property:"reverseOrder", group:"settings", label:"Reverse direction", type:"boolean", default:"false"},
-		{property:"delivery", group:"settings", label:"Send colors", description:"Both works everywhere. Direct or Multicast halves the network traffic if your light accepts it.", type:"combobox", values:["Both", "Direct", "Multicast"], default:"Both"},
 	];
 }
 
@@ -82,14 +77,11 @@ function serialFrom(data) {
 
 // ---------------------------------------------------------------- the light
 let socket;
-let token = 0;
-let port = 0;
-let lastAssert = 0;
+let lastColor = "";
+let lastSent = 0;
 
-function takeControl() {
-	lastAssert = Date.now();
-	socket.write(helloPacket(token, port, controller.serial), controller.ip, PORT);
-	socket.write(controlPacket(1, 0, [0, 0, 0], 1, controller.serial), controller.ip, PORT);
+function sendColor(on, rgb, temporary) {
+	socket.write(controlPacket(on, 1, rgb, temporary, controller.serial), controller.ip, PORT);
 }
 
 export function Initialize() {
@@ -99,33 +91,32 @@ export function Initialize() {
 	if(socket) { socket.close(); }
 
 	socket = udp.createSocket();
-	token = random(1, 0xFFFF);
-	port = random(50000, 60000);
-	takeControl();
+	lastColor = "";
+	lastSent = 0;
 }
 
 export function Render() {
 	if(!socket) { return; }
 
-	if(Date.now() - lastAssert > REASSERT_MS) { takeControl(); }
+	const now = Date.now();
 
-	const packet = [...u16(3), ...u16(token)];
+	if(now - lastSent < MIN_GAP_MS) { return; }
 
-	for(let i = 0; i < ZONES; i++) {
-		const rgb = LightingMode === "Forced" ? hexToRgb(forcedColor) : device.color(reverseOrder ? ZONES - 1 - i : i, 0);
-		packet.push(rgb[0], rgb[1], rgb[2]);
-	}
+	const rgb = LightingMode === "Forced" ? hexToRgb(forcedColor) : device.color(0, 0);
+	const color = `${rgb[0]},${rgb[1]},${rgb[2]}`;
 
-	if(delivery !== "Multicast") { socket.write(packet, controller.ip, port); }
+	if(color === lastColor && now - lastSent < REFRESH_MS) { return; }
 
-	if(delivery !== "Direct") { socket.write(packet, GROUP, port); }
+	lastColor = color;
+	lastSent = now;
+	sendColor(1, [rgb[0], rgb[1], rgb[2]], 1);
 }
 
 export function Shutdown(SystemSuspending) {
 	if(!socket) { return; }
 
 	const off = SystemSuspending || exitAction === "Turn off";
-	socket.write(controlPacket(off ? 0 : 1, 1, hexToRgb(shutdownColor), 0, controller.serial), controller.ip, PORT);
+	sendColor(off ? 0 : 1, hexToRgb(shutdownColor), 0);
 	socket.close();
 	socket = undefined;
 }
@@ -232,7 +223,7 @@ export function DiscoveryService() {
 	};
 
 	this.Update = function() {
-		// A search briefly takes a light's feed, so stop searching once the first few are done and a light is known.
+		// Search a few times at the start, then only while no light is known.
 		const wait = this.scansLeft > 0 ? 5000 : 60000;
 
 		if((this.scansLeft > 0 || service.controllers.length === 0) && Date.now() - this.lastScan > wait) {
