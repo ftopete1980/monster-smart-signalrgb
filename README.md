@@ -14,7 +14,9 @@ If they don't, open the add-on's page in SignalRGB and type in the light's IP ad
 
 ## Good to know
 
-- **One color at a time.** The whole light shows a single color that follows your effect. The light also has a five-color live feed, but on the strip tested it flashes once per packet instead of holding the color, so the plugin doesn't use it.
+- **One color at a time.** The whole light shows a single color that follows your effect. By default that's the brightest spot passing over the light, so it pulses with moving effects. Set **Whole bar follows** to Average for something calmer.
+- **Why not separate cells?** The light has a five-color live feed, but on the strip tested it strobes at every speed from 5 to 500 packets a second and shows only the first color. Per-LED patterns do work, but the light saves each one to permanent memory, so streaming them could wear it out.
+- **Colors setting:** *Whole bar* is the normal mode. *Light's own effect* leaves the light alone, so it keeps playing whatever you set in the phone app. *14 cells (slow)* needs a separate helper program that **isn't included here**; without it you get the whole bar color.
 - **Which lights:** the newer ones that use the *Monster Smart Lighting* app. The older Tuya-based ones that use the *Monster Smart* app won't work.
 - **Phone app:** while SignalRGB is running it takes the light back within about 2 seconds of a change on the phone.
 - **On exit** the light shows your chosen shutdown color, or turns off. The shutdown color replaces the solid color saved on the light. Your saved effects are not changed.
